@@ -623,6 +623,50 @@ def format_search_results(results: List[Tuple[Dict[str, Any], float]], algorithm
     return
 
 
+
+def synthesize_prompt(
+    query: str,
+    results: List[Tuple[Dict[str, Any], float]],
+    system_prompt: Optional[str] = None
+) -> str:
+    """
+    Constructs an LLM-ready prompt with grounded context chunks and strict citation constraints.
+    """
+    default_sys = (
+        "You are an expert AI assistant answering questions using retrieved reference documents.\n"
+        "Instructions:\n"
+        "1. Rely strictly on the facts present in the CONTEXT below.\n"
+        "2. Do NOT extrapolate, hallucinate, or assume information not supported by the context.\n"
+        "3. If the context does not contain sufficient details to answer, reply: 'I do not have enough information from the provided documents.'\n"
+        "4. Include inline citations to the sources using the format [Doc: <filename>, Chunk: <index>]."
+    )
+    sys_instruction = system_prompt or default_sys
+
+    context_blocks = []
+    for rank, (chunk, score) in enumerate(results, start=1):
+        meta = chunk.get("metadata", {})
+        fname = meta.get("filename", "unknown")
+        idx = meta.get("chunk_index", 0) + 1
+        tot = meta.get("total_chunks", 1)
+        sim_pct = max(0.0, score * 100)
+        context_blocks.append(
+            f"--- Context [{rank}] (Source: {fname}, Chunk: {idx}/{tot}, Confidence: {sim_pct:.1f}%) ---\n"
+            f"{chunk.get('text', '').strip()}"
+        )
+
+    context_str = "\n\n".join(context_blocks) if context_blocks else "No relevant context found."
+
+    prompt = (
+        f"{sys_instruction}\n\n"
+        f"==================== CONTEXT ====================\n"
+        f"{context_str}\n"
+        f"=================================================\n\n"
+        f"User Question: {query}\n\n"
+        f"Grounded Response:"
+    )
+    return prompt
+
+
 def export_results(query_text: str, results: List[Tuple[Dict[str, Any], float]], export_path: str):
     """Exports retrieved chunks to a JSON or Markdown file."""
     ext = os.path.splitext(export_path)[1].lower()
@@ -664,7 +708,8 @@ def query_store(
     algorithm: str = "hybrid",
     source_filter: Optional[str] = None,
     remove_stopwords: bool = True,
-    rerank: bool = False
+    rerank: bool = False,
+    synthesize: bool = False
 ):
     """Performs one-shot semantic search, prints formatted results, and optionally exports."""
     store = LocalVectorStore()
@@ -690,6 +735,13 @@ def query_store(
     q_tokens = set(store.embedder._tokenize(query_text, remove_stopwords=remove_stopwords))
     matched_vocab = [t for t in q_tokens if t in store.embedder.vocabulary]
     print(f"\n[Analytics: latency={elapsed:.1f}ms | scanned_chunks={len(store._filter_chunks(source_filter))} | matched_terms={len(matched_vocab)}/{len(q_tokens)}]")
+
+    if synthesize:
+        prompt = synthesize_prompt(query_text, results)
+        print("\n" + "=" * 60)
+        print("          LLM SYNTHESIS PROMPT")
+        print("=" * 60)
+        print(prompt)
 
     if export_path:
         export_results(query_text, results, export_path)
@@ -784,7 +836,18 @@ if __name__ == "__main__":
     query_parser.add_argument("--algorithm", choices=["tfidf", "bm25", "hybrid"], default="hybrid", help="Ranking algorithm (tfidf, bm25, or hybrid RRF)")
     query_parser.add_argument("--filter", type=str, default=None, dest="source_filter", help="Filter chunks by source filename substring")
     query_parser.add_argument("--rerank", action="store_true", help="Enable two-stage contextual re-ranking")
+    query_parser.add_argument("--synthesize", action="store_true", help="Generate and print full LLM context prompt")
     query_parser.add_argument("--keep-stopwords", action="store_true", help="Do not filter stopwords during query parsing")
+
+    # Prompt command
+    prompt_parser = subparsers.add_parser("prompt", help="Generate an LLM synthesis prompt directly")
+    prompt_parser.add_argument("query_text", type=str, help="Search query string")
+    prompt_parser.add_argument("-k", "--top-k", type=int, default=4, help="Number of chunks to return")
+    prompt_parser.add_argument("--min-score", type=float, default=0.0, help="Minimum similarity score threshold")
+    prompt_parser.add_argument("--algorithm", choices=["tfidf", "bm25", "hybrid"], default="hybrid", help="Ranking algorithm")
+    prompt_parser.add_argument("--filter", type=str, default=None, dest="source_filter", help="Filter chunks by source filename")
+    prompt_parser.add_argument("--rerank", action="store_true", help="Enable two-stage contextual re-ranking")
+    prompt_parser.add_argument("--keep-stopwords", action="store_true", help="Do not filter stopwords")
 
     # Chat command
     chat_parser = subparsers.add_parser("chat", help="Start interactive terminal chat session")
@@ -802,7 +865,11 @@ if __name__ == "__main__":
     if args.command == "ingest":
         ingest(args.path, args.reset, remove_stopwords=not args.keep_stopwords)
     elif args.command == "query":
-        query_store(args.query_text, args.top_k, args.min_score, args.export, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank)
+        query_store(args.query_text, args.top_k, args.min_score, args.export, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank, synthesize=args.synthesize)
+    elif args.command == "prompt":
+        store = LocalVectorStore()
+        results = store.search(args.query_text, k=args.top_k, min_score=args.min_score, algorithm=args.algorithm, source_filter=args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank)
+        print(synthesize_prompt(args.query_text, results))
     elif args.command == "chat":
         chat_session(args.top_k, args.min_score, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank)
     elif args.command == "info":
