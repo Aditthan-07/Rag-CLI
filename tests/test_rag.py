@@ -15,6 +15,8 @@ from rag import (
     discover_documents,
     load_document,
     export_results,
+    rerank_results,
+    synthesize_prompt,
     BM25Scorer,
     LocalTFIDFEmbedder,
     LocalVectorStore,
@@ -254,6 +256,63 @@ class TestRagPipeline(unittest.TestCase):
             md_content = f.read()
             self.assertIn("# RAG Query Results", md_content)
             self.assertIn("Sample chunk for testing export.", md_content)
+
+
+    def test_rerank_results(self):
+        query = "vector database indexing"
+        candidates = [
+            (
+                {
+                    "id": "c1",
+                    "text": "General database storage without any vector mention.",
+                    "metadata": {"filename": "db.txt", "chunk_index": 0, "total_chunks": 1},
+                },
+                0.8,
+            ),
+            (
+                {
+                    "id": "c2",
+                    "text": "Detailed vector database indexing strategies using HNSW graphs.",
+                    "metadata": {"filename": "hnsw.txt", "chunk_index": 0, "total_chunks": 1},
+                },
+                0.6,
+            ),
+        ]
+        reranked = rerank_results(query, candidates, top_k=2)
+        self.assertEqual(len(reranked), 2)
+        self.assertEqual(reranked[0][0]["id"], "c2")
+
+    def test_synthesize_prompt(self):
+        query = "How does HNSW navigate?"
+        results = [
+            (
+                {
+                    "id": "c1",
+                    "text": "HNSW uses multi-layer graphs for fast routing.",
+                    "metadata": {"filename": "hnsw.md", "chunk_index": 0, "total_chunks": 2},
+                },
+                0.95,
+            )
+        ]
+        prompt = synthesize_prompt(query, results)
+        self.assertIn("HNSW uses multi-layer graphs", prompt)
+        self.assertIn("User Question: How does HNSW navigate?", prompt)
+        self.assertIn("Source: hnsw.md", prompt)
+        self.assertIn("Grounded Response:", prompt)
+
+    def test_vector_store_rerank_search(self):
+        store = LocalVectorStore(db_dir=self.db_dir)
+        docs = [
+            {
+                "id": "c1",
+                "text": "Hierarchical Navigable Small World graphs.",
+                "metadata": {"filename": "hnsw.md", "chunk_index": 0, "total_chunks": 1},
+            }
+        ]
+        store.add_documents(docs)
+        results = store.search("Hierarchical Small World", k=1, rerank=True)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0][0]["id"], "c1")
 
 
 if __name__ == "__main__":

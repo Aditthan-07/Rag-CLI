@@ -1,8 +1,8 @@
-﻿# RAG CLI — LangChain + ChromaDB
+# RAG CLI — LangChain + ChromaDB
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![CI](https://github.com/Aditthan-07/Rag-CLI/actions/workflows/ci.yml/badge.svg)](https://github.com/Aditthan-07/Rag-CLI/actions)
-[![Tests](https://img.shields.io/badge/Tests-12%20Passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-15%20Passed-brightgreen.svg)](tests/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 A high-performance command-line RAG (Retrieval-Augmented Generation) system that ingests **PDF**, **TXT**, and **MD** files, computes vector embeddings, stores them in a local ChromaDB-compatible vector store, and lets you query them semantically from your terminal.
@@ -89,6 +89,9 @@ Perform a semantic query using Hybrid RRF (default), Okapi BM25, or TF-IDF:
 # Hybrid Reciprocal Rank Fusion (Default)
 python rag.py query "What is ChromaDB used for?"
 
+# Two-Stage Contextual Re-Ranking
+python rag.py query "What is ChromaDB used for?" --rerank
+
 # Okapi BM25 Retrieval Algorithm
 python rag.py query "What is ChromaDB used for?" --algorithm bm25
 
@@ -108,7 +111,27 @@ python rag.py query "What are the chunking strategies?" --export results.md
 
 ---
 
-### 4. Vector store info
+### 4. LLM Prompt Synthesis (Context Injection)
+
+Generate a grounded prompt with citations ready for piping into local LLMs (e.g. Ollama, llama.cpp):
+
+```powershell
+# Standalone prompt generation
+python rag.py prompt "How does ChromaDB initialize?" -k 3 --rerank
+
+# Direct pipe to Ollama or local LLM CLI
+python rag.py prompt "What are RAG evaluation metrics?" | ollama run llama3
+```
+
+Or print prompt directly alongside query results:
+
+```powershell
+python rag.py query "What is RAG?" --synthesize
+```
+
+---
+
+### 5. Vector store info
 
 ```powershell
 python rag.py info
@@ -116,7 +139,7 @@ python rag.py info
 
 ---
 
-### 5. Running Automated Tests
+### 6. Running Automated Tests
 
 Run the comprehensive unit and integration test suite:
 
@@ -140,9 +163,11 @@ Rag-CLI/
 │   ├── chroma_cheatsheet.txt    # ChromaDB reference notes
 │   ├── rag_best_practices.md  # Chunking & embedding selection guide
 │   ├── vector_indexing_hnsw.md# HNSW graph indexing deep-dive
-│   └── rag_evaluation.md      # Evaluation metrics & RAG triad framework
+│   ├── rag_evaluation.md      # Evaluation metrics & RAG triad framework
+│   ├── chunking_tradeoffs.md  # Chunk sizing & boundary trade-offs
+│   └── reranking_strategies.md# Two-stage re-ranking architecture
 ├── tests/                     # Automated unit and integration tests
-│   └── test_rag.py            # Test suite for loaders, chunker, BM25, RRF, & hash cache
+│   └── test_rag.py            # Test suite for loaders, BM25, RRF, re-ranker, & synth
 └── db/                        # Vector store database (auto-created on ingest)
 ```
 
