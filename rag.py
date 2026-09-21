@@ -1,4 +1,4 @@
-﻿"""
+"""
 RAG CLI — Command-line Retrieval-Augmented Generation system.
 Supports PDF, TXT, and MD document ingestion, chunking, and local vector retrieval.
 """
@@ -194,6 +194,45 @@ class BM25Scorer:
         return scores
 
 
+
+def rerank_results(
+    query: str,
+    candidates: List[Tuple[Dict[str, Any], float]],
+    top_k: int = 4
+) -> List[Tuple[Dict[str, Any], float]]:
+    """
+    Second-stage contextual re-ranker.
+    Combines base retrieval scores with exact term coverage and phrase proximity.
+    """
+    if not candidates:
+        return []
+
+    q_clean = query.lower()
+    q_words = [w for w in q_clean.split() if w.isalnum()]
+    if not q_words:
+        return candidates[:top_k]
+
+    reranked = []
+    for chunk, base_score in candidates:
+        text_lower = chunk["text"].lower()
+
+        # 1. Exact query term coverage ratio
+        matched_words = sum(1 for w in q_words if w in text_lower)
+        coverage_score = matched_words / len(q_words)
+
+        # 2. Phrase match / bigram proximity bonus
+        has_phrase = 1.0 if q_clean in text_lower else 0.0
+        has_bigram = 0.5 if any(f"{q_words[i]} {q_words[i+1]}" in text_lower for i in range(len(q_words) - 1)) else 0.0
+        proximity_score = max(has_phrase, has_bigram)
+
+        # Composite score
+        final_score = (0.40 * base_score) + (0.35 * coverage_score) + (0.25 * proximity_score)
+        reranked.append((chunk, final_score))
+
+    reranked.sort(key=lambda x: x[1], reverse=True)
+    return reranked[:top_k]
+
+
 class LocalVectorStore:
     """
     Vector database interface.
@@ -386,15 +425,23 @@ class LocalVectorStore:
         min_score: float = 0.0,
         algorithm: str = "hybrid",
         source_filter: Optional[str] = None,
-        remove_stopwords: bool = True
+        remove_stopwords: bool = True,
+        rerank: bool = False
     ) -> List[Tuple[Dict[str, Any], float]]:
-        """Dispatches search based on algorithm choice: 'tfidf', 'bm25', or 'hybrid'."""
+        """Dispatches search based on algorithm choice, optionally running second-stage re-ranking."""
         algo = algorithm.lower()
+        fetch_k = max(k * 3, 10) if rerank else k
+
         if algo == "bm25":
-            return self.bm25_search(query, k=k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.bm25_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
         elif algo == "hybrid":
-            return self.hybrid_search(query, k=k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
-        return self.similarity_search(query, k=k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.hybrid_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+        else:
+            results = self.similarity_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+
+        if rerank:
+            return rerank_results(query, results, top_k=k)
+        return results[:k]
 
 
 def load_txt(file_path: str) -> str:
@@ -554,12 +601,13 @@ def ingest(target_path: str = DOCS_DIR, reset: bool = False, remove_stopwords: b
         print("[!] No chunks were produced.")
 
 
-def format_search_results(results: List[Tuple[Dict[str, Any], float]], algorithm: str = "tfidf"):
+def format_search_results(results: List[Tuple[Dict[str, Any], float]], algorithm: str = "tfidf", rerank: bool = False):
     """Utility to print search results in a clean, readable format."""
     if not results:
         print("\n[!] No matching document chunks exceeded the relevance threshold.")
         return
 
+    tag = f"{algorithm.upper()}+RERANK" if rerank else algorithm.upper()
     for rank, (chunk, score) in enumerate(results, start=1):
         meta = chunk.get("metadata", {})
         fname = meta.get("filename", "unknown")
@@ -567,11 +615,12 @@ def format_search_results(results: List[Tuple[Dict[str, Any], float]], algorithm
         tot = meta.get("total_chunks", 1)
         sim_pct = max(0.0, score * 100)
 
-        print(f"\n[Result #{rank}] Relevance: {sim_pct:.1f}% ({algorithm.upper()}) | Source: {fname} (chunk {idx + 1}/{tot})")
+        print(f"\n[Result #{rank}] Relevance: {sim_pct:.1f}% ({tag}) | Source: {fname} (chunk {idx + 1}/{tot})")
         print("~" * 60)
         lines = chunk["text"].splitlines()
         for line in lines:
             print(f"  {line}")
+    return
 
 
 def export_results(query_text: str, results: List[Tuple[Dict[str, Any], float]], export_path: str):
@@ -614,7 +663,8 @@ def query_store(
     export_path: Optional[str] = None,
     algorithm: str = "hybrid",
     source_filter: Optional[str] = None,
-    remove_stopwords: bool = True
+    remove_stopwords: bool = True,
+    rerank: bool = False
 ):
     """Performs one-shot semantic search, prints formatted results, and optionally exports."""
     store = LocalVectorStore()
@@ -631,9 +681,10 @@ def query_store(
         min_score=min_score,
         algorithm=algorithm,
         source_filter=source_filter,
-        remove_stopwords=remove_stopwords
+        remove_stopwords=remove_stopwords,
+        rerank=rerank
     )
-    format_search_results(results, algorithm=algorithm)
+    format_search_results(results, algorithm=algorithm, rerank=rerank)
     elapsed = (time.time() - start_time) * 1000
 
     q_tokens = set(store.embedder._tokenize(query_text, remove_stopwords=remove_stopwords))
@@ -649,7 +700,8 @@ def chat_session(
     min_score: float = 0.0,
     algorithm: str = "hybrid",
     source_filter: Optional[str] = None,
-    remove_stopwords: bool = True
+    remove_stopwords: bool = True,
+    rerank: bool = False
 ):
     """Starts an interactive command-line session for continuous retrieval."""
     store = LocalVectorStore()
@@ -680,7 +732,7 @@ def chat_session(
                 source_filter=source_filter,
                 remove_stopwords=remove_stopwords
             )
-            format_search_results(results, algorithm=algorithm)
+            format_search_results(results, algorithm=algorithm, rerank=rerank)
         except (KeyboardInterrupt, EOFError):
             print("\nSession terminated by user. Goodbye!")
             break
@@ -731,6 +783,7 @@ if __name__ == "__main__":
     query_parser.add_argument("--export", type=str, default=None, help="Path to export results (.json or .md)")
     query_parser.add_argument("--algorithm", choices=["tfidf", "bm25", "hybrid"], default="hybrid", help="Ranking algorithm (tfidf, bm25, or hybrid RRF)")
     query_parser.add_argument("--filter", type=str, default=None, dest="source_filter", help="Filter chunks by source filename substring")
+    query_parser.add_argument("--rerank", action="store_true", help="Enable two-stage contextual re-ranking")
     query_parser.add_argument("--keep-stopwords", action="store_true", help="Do not filter stopwords during query parsing")
 
     # Chat command
@@ -739,6 +792,7 @@ if __name__ == "__main__":
     chat_parser.add_argument("--min-score", type=float, default=0.0, help="Minimum similarity score threshold (0.0 to 1.0)")
     chat_parser.add_argument("--algorithm", choices=["tfidf", "bm25", "hybrid"], default="hybrid", help="Ranking algorithm (tfidf, bm25, or hybrid RRF)")
     chat_parser.add_argument("--filter", type=str, default=None, dest="source_filter", help="Filter chunks by source filename substring")
+    chat_parser.add_argument("--rerank", action="store_true", help="Enable two-stage contextual re-ranking")
     chat_parser.add_argument("--keep-stopwords", action="store_true", help="Do not filter stopwords during chat queries")
 
     # Info command
@@ -748,9 +802,9 @@ if __name__ == "__main__":
     if args.command == "ingest":
         ingest(args.path, args.reset, remove_stopwords=not args.keep_stopwords)
     elif args.command == "query":
-        query_store(args.query_text, args.top_k, args.min_score, args.export, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords)
+        query_store(args.query_text, args.top_k, args.min_score, args.export, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank)
     elif args.command == "chat":
-        chat_session(args.top_k, args.min_score, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords)
+        chat_session(args.top_k, args.min_score, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank)
     elif args.command == "info":
         show_info()
     else:
