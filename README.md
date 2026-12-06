@@ -2,7 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![CI](https://github.com/Aditthan-07/Rag-CLI/actions/workflows/ci.yml/badge.svg)](https://github.com/Aditthan-07/Rag-CLI/actions)
-[![Tests](https://img.shields.io/badge/Tests-15%20Passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-19%20Passed-brightgreen.svg)](tests/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 A high-performance command-line RAG (Retrieval-Augmented Generation) system that ingests **PDF**, **TXT**, and **MD** files, computes vector embeddings, stores them in a local ChromaDB-compatible vector store, and lets you query them semantically from your terminal.
@@ -26,8 +26,10 @@ venv\Scripts\activate
 # If activation is blocked on Windows, run this once then retry:
 Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 
-# 4. Install dependencies
+# 4. Install dependencies (or install as editable CLI via pyproject.toml)
 pip install -r requirements.txt
+# Optional editable install for `rag-cli` command:
+pip install -e .
 ```
 
 > ⚠️ Use Python from [python.org](https://python.org), not the Microsoft Store version — the Store version breaks `venv`.
@@ -50,6 +52,12 @@ Force a complete re-index from scratch (clears existing DB):
 
 ```powershell
 python rag.py ingest --reset
+```
+
+Ingest with custom chunk sizing, overlap, or database directory:
+
+```powershell
+python rag.py --db ./custom_db ingest --chunk-size 500 --chunk-overlap 80
 ```
 
 Ingest keeping raw stopwords without filtering:
@@ -131,20 +139,28 @@ python rag.py query "What is RAG?" --synthesize
 
 ---
 
-### 5. Vector store info
+### 5. Vector store management (`info`, `list-docs`, `delete-doc`)
 
 ```powershell
+# Store statistics
 python rag.py info
+
+# List indexed documents and chunk counts
+python rag.py list-docs
+
+# Delete a document's chunks and re-fit remaining embeddings
+python rag.py delete-doc intro_to_rag.txt
 ```
 
 ---
 
-### 6. Running Automated Tests
+### 6. Running Automated Tests & Lint
 
-Run the comprehensive unit and integration test suite:
+Run the automated test suite and Ruff lint checks:
 
 ```powershell
-python -m unittest discover tests
+python -m pytest -q
+ruff check --select E9,F rag.py tests
 ```
 
 ---
@@ -155,9 +171,11 @@ python -m unittest discover tests
 Rag-CLI/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml             # GitHub Actions multi-OS / multi-Python CI
+│       └── ci.yml             # GitHub Actions lint + multi-OS/Python CI
 ├── rag.py                     # Main CLI application & multi-engine retrieval core
-├── requirements.txt           # Python dependencies
+├── pyproject.toml             # Package metadata, rag-cli entrypoint & Ruff config
+├── requirements.txt           # Runtime & test dependencies
+├── LICENSE                    # MIT License
 ├── docs/                      # Drop your PDF / TXT / MD files here
 │   ├── intro_to_rag.txt       # Sample RAG architecture guide
 │   ├── chroma_cheatsheet.txt    # ChromaDB reference notes
@@ -167,7 +185,7 @@ Rag-CLI/
 │   ├── chunking_tradeoffs.md  # Chunk sizing & boundary trade-offs
 │   └── reranking_strategies.md# Two-stage re-ranking architecture
 ├── tests/                     # Automated unit and integration tests
-│   └── test_rag.py            # Test suite for loaders, BM25, RRF, re-ranker, & synth
+│   └── test_rag.py            # Test suite for loaders, BM25, RRF, re-ranker & CLI
 └── db/                        # Vector store database (auto-created on ingest)
 ```
 
