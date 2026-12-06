@@ -782,7 +782,8 @@ def chat_session(
                 min_score=min_score,
                 algorithm=algorithm,
                 source_filter=source_filter,
-                remove_stopwords=remove_stopwords
+                remove_stopwords=remove_stopwords,
+                rerank=rerank,
             )
             format_search_results(results, algorithm=algorithm, rerank=rerank)
         except (KeyboardInterrupt, EOFError):
