@@ -286,6 +286,49 @@ class LocalVectorStore:
         """Removes existing chunks associated with a specific document prior to re-indexing."""
         self.chunks = [c for c in self.chunks if c.get("metadata", {}).get("source") != file_path]
 
+    def delete_document(self, target: str, remove_stopwords: bool = True) -> int:
+        """Removes chunks and cached hashes matching a source path or filename, re-fitting remaining embeddings."""
+        target_norm = target.strip().lower()
+        before = len(self.chunks)
+        self.chunks = [
+            c for c in self.chunks
+            if target_norm not in c.get("metadata", {}).get("source", "").lower()
+            and target_norm != c.get("metadata", {}).get("filename", "").lower()
+        ]
+        removed = before - len(self.chunks)
+        if removed == 0:
+            return 0
+
+        self.doc_hashes = {
+            k: v for k, v in self.doc_hashes.items()
+            if target_norm not in k.lower() and os.path.basename(k).lower() != target_norm
+        }
+
+        if self.chunks:
+            texts = [c["text"] for c in self.chunks]
+            self.embedder.fit(texts, remove_stopwords=remove_stopwords)
+            embeddings = self.embedder.embed_documents(texts, remove_stopwords=remove_stopwords)
+            for chunk, emb in zip(self.chunks, embeddings):
+                chunk["embedding"] = emb
+        else:
+            self.embedder = LocalTFIDFEmbedder()
+
+        self.save()
+        return removed
+
+    def list_documents(self) -> List[Dict[str, Any]]:
+        """Returns sorted metadata summaries for all indexed documents."""
+        docs: Dict[str, Dict[str, Any]] = {}
+        for chunk in self.chunks:
+            meta = chunk.get("metadata", {})
+            source = meta.get("source") or meta.get("filename", "unknown")
+            fname = meta.get("filename", os.path.basename(source))
+            if source not in docs:
+                docs[source] = {"source": source, "filename": fname, "chunks": 0, "chars": 0}
+            docs[source]["chunks"] += 1
+            docs[source]["chars"] += len(chunk.get("text", ""))
+        return sorted(docs.values(), key=lambda d: d["filename"].lower())
+
     def add_documents(self, documents: List[Dict[str, Any]], remove_stopwords: bool = True):
         """Indexes new document chunks and re-fits embeddings across the full corpus."""
         existing_docs = [c["text"] for c in self.chunks]
@@ -883,6 +926,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     # Info command
     subparsers.add_parser("info", help="Display vector store info and statistics")
+
+    # List-docs command
+    subparsers.add_parser("list-docs", help="List indexed documents and chunk counts")
+
+    # Delete-doc command
+    del_parser = subparsers.add_parser("delete-doc", help="Delete an indexed document and its chunks")
+    del_parser.add_argument("target", type=str, help="Document filename or source path substring to remove")
+    del_parser.add_argument("--keep-stopwords", action="store_true", help="Keep stopwords when re-fitting remaining corpus")
     return parser
 
 
@@ -920,6 +971,21 @@ def main(argv: Optional[List[str]] = None):
         chat_session(args.top_k, args.min_score, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank, db_dir=args.db)
     elif args.command == "info":
         show_info(db_dir=args.db)
+    elif args.command == "list-docs":
+        store = LocalVectorStore(db_dir=args.db)
+        docs = store.list_documents()
+        if not docs:
+            print("[!] No indexed documents found.")
+        else:
+            for d in docs:
+                print(f"  * {d['filename']} ({d['chunks']} chunks, {d['chars']} chars) — {d['source']}")
+    elif args.command == "delete-doc":
+        store = LocalVectorStore(db_dir=args.db)
+        removed = store.delete_document(args.target, remove_stopwords=not args.keep_stopwords)
+        if removed:
+            print(f"[+] Removed {removed} chunk(s) matching '{args.target}'.")
+        else:
+            print(f"[!] No chunks matched '{args.target}'.")
     else:
         parser.print_help()
 
