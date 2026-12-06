@@ -1,25 +1,31 @@
 ﻿"""
 Unit and integration tests for RAG CLI.
 Tests document loaders, chunking mechanics, TF-IDF embedder, BM25 ranking,
-Hybrid RRF search, stopwords filtering, and incremental ingestion.
+Hybrid RRF search, stopwords filtering, incremental ingestion, and CLI commands.
 """
 
-import os
-import json
-import shutil
 import hashlib
+import json
+import os
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
+
 from rag import (
-    split_text,
-    discover_documents,
-    load_document,
-    export_results,
-    rerank_results,
-    synthesize_prompt,
     BM25Scorer,
     LocalTFIDFEmbedder,
     LocalVectorStore,
+    build_parser,
+    chat_session,
+    discover_documents,
+    export_results,
+    ingest,
+    load_document,
+    main,
+    rerank_results,
+    split_text,
+    synthesize_prompt,
 )
 
 
@@ -44,6 +50,20 @@ class TestRagPipeline(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         for chunk in chunks:
             self.assertLessEqual(len(chunk), 450)
+
+    def test_split_text_preserves_overlap_and_validates_bounds(self):
+        text = " ".join(f"token{i:03d}" for i in range(60))
+        chunks = split_text(text, chunk_size=120, chunk_overlap=30)
+        self.assertGreater(len(chunks), 2)
+        # Adjacent chunks should share overlapping trailing/leading words
+        tail_words = set(chunks[0].split()[-3:])
+        head_words = set(chunks[1].split()[:4])
+        self.assertTrue(tail_words & head_words)
+
+        with self.assertRaises(ValueError):
+            split_text(text, chunk_size=0, chunk_overlap=0)
+        with self.assertRaises(ValueError):
+            split_text(text, chunk_size=100, chunk_overlap=100)
 
     def test_discover_documents(self):
         f1 = os.path.join(self.test_dir, "doc1.txt")
@@ -257,7 +277,6 @@ class TestRagPipeline(unittest.TestCase):
             self.assertIn("# RAG Query Results", md_content)
             self.assertIn("Sample chunk for testing export.", md_content)
 
-
     def test_rerank_results(self):
         query = "vector database indexing"
         candidates = [
@@ -281,6 +300,15 @@ class TestRagPipeline(unittest.TestCase):
         reranked = rerank_results(query, candidates, top_k=2)
         self.assertEqual(len(reranked), 2)
         self.assertEqual(reranked[0][0]["id"], "c2")
+
+    def test_rerank_whole_word_matching(self):
+        candidates = [
+            ({"id": "sub", "text": "indexing algorithms only", "metadata": {}}, 0.5),
+            ({"id": "exact", "text": "stored in memory", "metadata": {}}, 0.5),
+        ]
+        reranked = rerank_results("in", candidates, top_k=2)
+        self.assertEqual(reranked[0][0]["id"], "exact")
+        self.assertGreater(reranked[0][1], reranked[1][1])
 
     def test_synthesize_prompt(self):
         query = "How does HNSW navigate?"
@@ -313,6 +341,49 @@ class TestRagPipeline(unittest.TestCase):
         results = store.search("Hierarchical Small World", k=1, rerank=True)
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0][0]["id"], "c1")
+
+    def test_ingest_path_unique_ids_and_delete_doc(self):
+        dir_a = os.path.join(self.test_dir, "docs_a")
+        dir_b = os.path.join(self.test_dir, "docs_b")
+        os.makedirs(dir_a, exist_ok=True)
+        os.makedirs(dir_b, exist_ok=True)
+        file_a = os.path.join(dir_a, "notes.md")
+        file_b = os.path.join(dir_b, "notes.md")
+        with open(file_a, "w", encoding="utf-8") as f:
+            f.write("Alpha architecture notes for vector retrieval.")
+        with open(file_b, "w", encoding="utf-8") as f:
+            f.write("Beta deployment guide for local pipelines.")
+
+        ingest(self.test_dir, db_dir=self.db_dir, chunk_size=200, chunk_overlap=20)
+        store = LocalVectorStore(db_dir=self.db_dir)
+        self.assertEqual(len(store.chunks), 2)
+        self.assertNotEqual(store.chunks[0]["id"], store.chunks[1]["id"])
+        self.assertEqual(len(store.list_documents()), 2)
+
+        removed = store.delete_document("docs_a")
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(store.chunks), 1)
+        self.assertNotIn(file_a, store.doc_hashes)
+
+    def test_cli_flags_and_chat_rerank_forwarding(self):
+        parser = build_parser()
+        args = parser.parse_args(["--db", self.db_dir, "ingest", self.test_dir, "--chunk-size", "300", "--chunk-overlap", "40"])
+        self.assertEqual(args.db, self.db_dir)
+        self.assertEqual(args.chunk_size, 300)
+        self.assertEqual(args.chunk_overlap, 40)
+
+        doc_path = os.path.join(self.test_dir, "sample.txt")
+        with open(doc_path, "w", encoding="utf-8") as f:
+            f.write("ChromaDB local vector retrieval engine.")
+        main(["--db", self.db_dir, "ingest", doc_path])
+        main(["--db", self.db_dir, "list-docs"])
+
+        with patch("rag.LocalVectorStore.search", return_value=[]) as mock_search, patch(
+            "builtins.input", side_effect=["vector", "exit"]
+        ):
+            chat_session(k=2, rerank=True, db_dir=self.db_dir)
+            mock_search.assert_called_once()
+            self.assertEqual(mock_search.call_args.kwargs["rerank"], True)
 
 
 if __name__ == "__main__":
