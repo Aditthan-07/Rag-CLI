@@ -4,6 +4,7 @@ Supports PDF, TXT, and MD document ingestion, chunking, and local vector retriev
 """
 
 import os
+import re
 import sys
 import time
 import json
@@ -207,17 +208,18 @@ def rerank_results(
     if not candidates:
         return []
 
-    q_clean = query.lower()
-    q_words = [w for w in q_clean.split() if w.isalnum()]
+    q_clean = query.lower().strip()
+    q_words = re.findall(r"\w+", q_clean)
     if not q_words:
         return candidates[:top_k]
 
     reranked = []
     for chunk, base_score in candidates:
         text_lower = chunk["text"].lower()
+        chunk_words = set(re.findall(r"\w+", text_lower))
 
-        # 1. Exact query term coverage ratio
-        matched_words = sum(1 for w in q_words if w in text_lower)
+        # 1. Exact query term coverage ratio using whole-word tokens
+        matched_words = sum(1 for w in q_words if w in chunk_words)
         coverage_score = matched_words / len(q_words)
 
         # 2. Phrase match / bigram proximity bonus
@@ -431,16 +433,18 @@ class LocalVectorStore:
         """Dispatches search based on algorithm choice, optionally running second-stage re-ranking."""
         algo = algorithm.lower()
         fetch_k = max(k * 3, 10) if rerank else k
+        base_min = 0.0 if rerank else min_score
 
         if algo == "bm25":
-            results = self.bm25_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.bm25_search(query, k=fetch_k, min_score=base_min, source_filter=source_filter, remove_stopwords=remove_stopwords)
         elif algo == "hybrid":
-            results = self.hybrid_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.hybrid_search(query, k=fetch_k, min_score=base_min, source_filter=source_filter, remove_stopwords=remove_stopwords)
         else:
-            results = self.similarity_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.similarity_search(query, k=fetch_k, min_score=base_min, source_filter=source_filter, remove_stopwords=remove_stopwords)
 
         if rerank:
-            return rerank_results(query, results, top_k=k)
+            reranked = rerank_results(query, results, top_k=len(results))
+            return [(c, s) for c, s in reranked if s >= min_score][:k]
         return results[:k]
 
 
