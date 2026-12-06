@@ -545,12 +545,19 @@ def discover_documents(target_path: str) -> List[str]:
     return sorted(found)
 
 
-def ingest(target_path: str = DOCS_DIR, reset: bool = False, remove_stopwords: bool = True):
+def ingest(
+    target_path: str = DOCS_DIR,
+    reset: bool = False,
+    remove_stopwords: bool = True,
+    db_dir: str = CHROMA_DIR,
+    chunk_size: int = CHUNK_SIZE,
+    chunk_overlap: int = CHUNK_OVERLAP,
+):
     """Loads documents incrementally, splits into chunks, and stores into the vector database."""
     start_time = time.time()
     print(BANNER)
     print(f"[*] Initializing ingestion pipeline (Target: {target_path})")
-    store = LocalVectorStore()
+    store = LocalVectorStore(db_dir=db_dir)
 
     if reset:
         print("[!] Reset flag provided. Clearing existing vector database...")
@@ -581,7 +588,7 @@ def ingest(target_path: str = DOCS_DIR, reset: bool = False, remove_stopwords: b
             store.doc_hashes[file_path] = content_hash
 
             path_hash = hashlib.md5(os.path.abspath(file_path).encode("utf-8")).hexdigest()[:8]
-            chunks = split_text(content, CHUNK_SIZE, CHUNK_OVERLAP)
+            chunks = split_text(content, chunk_size, chunk_overlap)
             for i, chunk_text in enumerate(chunks):
                 all_new_chunks.append({
                     "id": f"{base_name}_{path_hash}_chunk_{i}",
@@ -718,10 +725,11 @@ def query_store(
     source_filter: Optional[str] = None,
     remove_stopwords: bool = True,
     rerank: bool = False,
-    synthesize: bool = False
+    synthesize: bool = False,
+    db_dir: str = CHROMA_DIR,
 ):
     """Performs one-shot semantic search, prints formatted results, and optionally exports."""
-    store = LocalVectorStore()
+    store = LocalVectorStore(db_dir=db_dir)
     if not store.chunks:
         print("[!] Vector database is empty. Please run 'python rag.py ingest' first.")
         return
@@ -762,10 +770,11 @@ def chat_session(
     algorithm: str = "hybrid",
     source_filter: Optional[str] = None,
     remove_stopwords: bool = True,
-    rerank: bool = False
+    rerank: bool = False,
+    db_dir: str = CHROMA_DIR,
 ):
     """Starts an interactive command-line session for continuous retrieval."""
-    store = LocalVectorStore()
+    store = LocalVectorStore(db_dir=db_dir)
     if not store.chunks:
         print("[!] Vector database is empty. Please run 'python rag.py ingest' first.")
         return
@@ -800,9 +809,9 @@ def chat_session(
             break
 
 
-def show_info():
+def show_info(db_dir: str = CHROMA_DIR):
     """Prints status and statistics about the vector store."""
-    store = LocalVectorStore()
+    store = LocalVectorStore(db_dir=db_dir)
     print("\n" + "=" * 50)
     print("           RAG CLI - VECTOR STORE INFO")
     print("=" * 50)
@@ -823,12 +832,14 @@ def show_info():
     print("=" * 50 + "\n")
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
+    """Constructs the CLI argument parser."""
     parser = argparse.ArgumentParser(
         description="RAG CLI — Command-line Retrieval-Augmented Generation system",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Examples:\n  python rag.py ingest\n  python rag.py query \"What is RAG?\"\n  python rag.py query \"What is RAG?\" --algorithm hybrid\n  python rag.py query \"What is RAG?\" --filter intro\n  python rag.py chat -k 3\n  python rag.py info",
     )
+    parser.add_argument("--db", default=CHROMA_DIR, help=f"Vector store directory (default: {CHROMA_DIR})")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # Ingest command
@@ -836,6 +847,8 @@ if __name__ == "__main__":
     ingest_parser.add_argument("path", nargs="?", default=DOCS_DIR, help="Path to file or folder")
     ingest_parser.add_argument("--reset", action="store_true", help="Clear existing database before ingest")
     ingest_parser.add_argument("--keep-stopwords", action="store_true", help="Keep common English stopwords in embeddings")
+    ingest_parser.add_argument("--chunk-size", type=int, default=CHUNK_SIZE, help=f"Characters per chunk (default: {CHUNK_SIZE})")
+    ingest_parser.add_argument("--chunk-overlap", type=int, default=CHUNK_OVERLAP, help=f"Overlap between chunks (default: {CHUNK_OVERLAP})")
 
     # Query command
     query_parser = subparsers.add_parser("query", help="One-shot semantic query")
@@ -869,20 +882,47 @@ if __name__ == "__main__":
     chat_parser.add_argument("--keep-stopwords", action="store_true", help="Do not filter stopwords during chat queries")
 
     # Info command
-    info_parser = subparsers.add_parser("info", help="Display vector store info and statistics")
+    subparsers.add_parser("info", help="Display vector store info and statistics")
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv: Optional[List[str]] = None):
+    """CLI entrypoint."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.command == "ingest":
-        ingest(args.path, args.reset, remove_stopwords=not args.keep_stopwords)
+        ingest(
+            args.path,
+            args.reset,
+            remove_stopwords=not args.keep_stopwords,
+            db_dir=args.db,
+            chunk_size=args.chunk_size,
+            chunk_overlap=args.chunk_overlap,
+        )
     elif args.command == "query":
-        query_store(args.query_text, args.top_k, args.min_score, args.export, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank, synthesize=args.synthesize)
+        query_store(
+            args.query_text,
+            args.top_k,
+            args.min_score,
+            args.export,
+            args.algorithm,
+            args.source_filter,
+            remove_stopwords=not args.keep_stopwords,
+            rerank=args.rerank,
+            synthesize=args.synthesize,
+            db_dir=args.db,
+        )
     elif args.command == "prompt":
-        store = LocalVectorStore()
+        store = LocalVectorStore(db_dir=args.db)
         results = store.search(args.query_text, k=args.top_k, min_score=args.min_score, algorithm=args.algorithm, source_filter=args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank)
         print(synthesize_prompt(args.query_text, results))
     elif args.command == "chat":
-        chat_session(args.top_k, args.min_score, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank)
+        chat_session(args.top_k, args.min_score, args.algorithm, args.source_filter, remove_stopwords=not args.keep_stopwords, rerank=args.rerank, db_dir=args.db)
     elif args.command == "info":
-        show_info()
+        show_info(db_dir=args.db)
     else:
         parser.print_help()
+
+
+if __name__ == "__main__":
+    main()
