@@ -4,6 +4,7 @@ Supports PDF, TXT, and MD document ingestion, chunking, and local vector retriev
 """
 
 import os
+import re
 import sys
 import time
 import json
@@ -207,17 +208,18 @@ def rerank_results(
     if not candidates:
         return []
 
-    q_clean = query.lower()
-    q_words = [w for w in q_clean.split() if w.isalnum()]
+    q_clean = query.lower().strip()
+    q_words = re.findall(r"\w+", q_clean)
     if not q_words:
         return candidates[:top_k]
 
     reranked = []
     for chunk, base_score in candidates:
         text_lower = chunk["text"].lower()
+        chunk_words = set(re.findall(r"\w+", text_lower))
 
-        # 1. Exact query term coverage ratio
-        matched_words = sum(1 for w in q_words if w in text_lower)
+        # 1. Exact query term coverage ratio using whole-word tokens
+        matched_words = sum(1 for w in q_words if w in chunk_words)
         coverage_score = matched_words / len(q_words)
 
         # 2. Phrase match / bigram proximity bonus
@@ -431,16 +433,18 @@ class LocalVectorStore:
         """Dispatches search based on algorithm choice, optionally running second-stage re-ranking."""
         algo = algorithm.lower()
         fetch_k = max(k * 3, 10) if rerank else k
+        base_min = 0.0 if rerank else min_score
 
         if algo == "bm25":
-            results = self.bm25_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.bm25_search(query, k=fetch_k, min_score=base_min, source_filter=source_filter, remove_stopwords=remove_stopwords)
         elif algo == "hybrid":
-            results = self.hybrid_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.hybrid_search(query, k=fetch_k, min_score=base_min, source_filter=source_filter, remove_stopwords=remove_stopwords)
         else:
-            results = self.similarity_search(query, k=fetch_k, min_score=min_score, source_filter=source_filter, remove_stopwords=remove_stopwords)
+            results = self.similarity_search(query, k=fetch_k, min_score=base_min, source_filter=source_filter, remove_stopwords=remove_stopwords)
 
         if rerank:
-            return rerank_results(query, results, top_k=k)
+            reranked = rerank_results(query, results, top_k=len(results))
+            return [(c, s) for c, s in reranked if s >= min_score][:k]
         return results[:k]
 
 
@@ -483,6 +487,11 @@ def load_document(file_path: str) -> str:
 
 def split_text(text: str, chunk_size: int = CHUNK_SIZE, chunk_overlap: int = CHUNK_OVERLAP) -> List[str]:
     """Splits long document text into overlapping chunks respecting line or word boundaries."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive.")
+    if chunk_overlap < 0 or chunk_overlap >= chunk_size:
+        raise ValueError("chunk_overlap must be >= 0 and < chunk_size.")
+
     if not text or not text.strip():
         return []
 
@@ -494,26 +503,25 @@ def split_text(text: str, chunk_size: int = CHUNK_SIZE, chunk_overlap: int = CHU
     start = 0
     while start < len(text):
         end = start + chunk_size
-        chunk = text[start:end]
-
         if end < len(text):
-            last_newline = chunk.rfind("\n")
-            last_space = chunk.rfind(" ")
+            window = text[start:end]
+            last_newline = window.rfind("\n")
+            last_space = window.rfind(" ")
             break_point = max(last_newline, last_space)
-            if break_point > chunk_size // 2:
-                chunk = text[start : start + break_point]
-                start += break_point + 1
-            else:
-                start += chunk_size - chunk_overlap
+            chunk_end = start + break_point if break_point > chunk_size // 2 else end
+            chunk = text[start:chunk_end]
+            next_start = max(start + 1, chunk_end - chunk_overlap)
         else:
-            start += chunk_size
+            chunk = text[start:]
+            next_start = len(text)
 
         chunk_clean = chunk.strip()
         if chunk_clean:
             chunks.append(chunk_clean)
 
-        if start >= len(text):
+        if next_start >= len(text):
             break
+        start = next_start
 
     return chunks
 
@@ -572,10 +580,11 @@ def ingest(target_path: str = DOCS_DIR, reset: bool = False, remove_stopwords: b
             store.remove_document_chunks(file_path)
             store.doc_hashes[file_path] = content_hash
 
+            path_hash = hashlib.md5(os.path.abspath(file_path).encode("utf-8")).hexdigest()[:8]
             chunks = split_text(content, CHUNK_SIZE, CHUNK_OVERLAP)
             for i, chunk_text in enumerate(chunks):
                 all_new_chunks.append({
-                    "id": f"{base_name}_chunk_{i}",
+                    "id": f"{base_name}_{path_hash}_chunk_{i}",
                     "text": chunk_text,
                     "metadata": {
                         "source": file_path,
@@ -782,7 +791,8 @@ def chat_session(
                 min_score=min_score,
                 algorithm=algorithm,
                 source_filter=source_filter,
-                remove_stopwords=remove_stopwords
+                remove_stopwords=remove_stopwords,
+                rerank=rerank,
             )
             format_search_results(results, algorithm=algorithm, rerank=rerank)
         except (KeyboardInterrupt, EOFError):
