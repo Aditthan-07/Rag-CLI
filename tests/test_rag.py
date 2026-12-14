@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from pathlib import Path
+from eval_benchmark import evaluate_corpus
 from rag import (
     BM25Scorer,
     LocalTFIDFEmbedder,
@@ -384,6 +386,17 @@ class TestRagPipeline(unittest.TestCase):
             chat_session(k=2, rerank=True, db_dir=self.db_dir)
             mock_search.assert_called_once()
             self.assertEqual(mock_search.call_args.kwargs["rerank"], True)
+
+
+    def test_empty_vector_store_and_eval_benchmark(self):
+        empty_store = LocalVectorStore(db_dir=self.db_dir)
+        self.assertEqual(empty_store.search("anything", k=3), [])
+
+        docs_path = Path(__file__).resolve().parent.parent / "docs"
+        metrics = evaluate_corpus(docs_path, k=3)
+        self.assertIn("hybrid_rerank", metrics)
+        self.assertGreaterEqual(metrics["hybrid_rerank"]["hit_rate@3"], 0.8)
+        self.assertGreater(metrics["hybrid_rerank"]["chunks"], 5)
 
 
 if __name__ == "__main__":
