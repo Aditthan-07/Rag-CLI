@@ -160,8 +160,13 @@ Run the automated test suite and Ruff lint checks:
 
 ```powershell
 python -m pytest -q
-ruff check --select E9,F rag.py tests
+ruff check --select E9,F rag.py eval_benchmark.py tests
+python eval_benchmark.py
 ```
+
+### Retrieval Evaluation Benchmark
+
+`eval_benchmark.py` compares **TF-IDF**, **Okapi BM25**, and **Hybrid RRF + Reranking** offline across the bundled `docs/` corpus and reports `Hit Rate@3`, `MRR@3`, and average query latency.
 
 ---
 
