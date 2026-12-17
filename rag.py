@@ -726,6 +726,30 @@ def synthesize_prompt(
     return prompt
 
 
+def format_json_results(
+    query_text: str,
+    results: List[Tuple[Dict[str, Any], float]],
+    algorithm: str = "hybrid",
+) -> str:
+    """Serializes retrieval matches into a clean JSON string for CLI piping."""
+    payload = {
+        "query": query_text,
+        "algorithm": algorithm,
+        "results_count": len(results),
+        "results": [
+            {
+                "rank": rank,
+                "score": round(float(score), 4),
+                "source": chunk.get("metadata", {}).get("filename", "unknown"),
+                "chunk_index": chunk.get("metadata", {}).get("chunk_index", 0),
+                "text": chunk.get("text", ""),
+            }
+            for rank, (chunk, score) in enumerate(results, start=1)
+        ],
+    }
+    return json.dumps(payload, indent=2)
+
+
 def export_results(query_text: str, results: List[Tuple[Dict[str, Any], float]], export_path: str):
     """Exports retrieved chunks to a JSON or Markdown file."""
     ext = os.path.splitext(export_path)[1].lower()
@@ -769,16 +793,21 @@ def query_store(
     remove_stopwords: bool = True,
     rerank: bool = False,
     synthesize: bool = False,
+    json_output: bool = False,
     db_dir: str = CHROMA_DIR,
 ):
     """Performs one-shot semantic search, prints formatted results, and optionally exports."""
+    if k < 1:
+        raise ValueError("top_k (-k/--top-k) must be a positive integer >= 1.")
+
     store = LocalVectorStore(db_dir=db_dir)
     if not store.chunks:
-        print("[!] Vector database is empty. Please run 'python rag.py ingest' first.")
+        if json_output:
+            print(format_json_results(query_text, [], algorithm=algorithm))
+        else:
+            print("[!] Vector database is empty. Please run 'python rag.py ingest' first.")
         return
 
-    filter_info = f" [filter: '{source_filter}']" if source_filter else ""
-    print(f"\n[QUERY] \"{query_text}\" (retrieving top-{k} chunks via {algorithm.upper()}{filter_info})\n" + "-" * 60)
     start_time = time.time()
     results = store.search(
         query_text,
@@ -787,8 +816,17 @@ def query_store(
         algorithm=algorithm,
         source_filter=source_filter,
         remove_stopwords=remove_stopwords,
-        rerank=rerank
+        rerank=rerank,
     )
+
+    if json_output:
+        print(format_json_results(query_text, results, algorithm=algorithm))
+        if export_path:
+            export_results(query_text, results, export_path)
+        return
+
+    filter_info = f" [filter: '{source_filter}']" if source_filter else ""
+    print(f"\n[QUERY] \"{query_text}\" (retrieving top-{k} chunks via {algorithm.upper()}{filter_info})\n" + "-" * 60)
     format_search_results(results, algorithm=algorithm, rerank=rerank)
     elapsed = (time.time() - start_time) * 1000
 
@@ -903,6 +941,7 @@ def build_parser() -> argparse.ArgumentParser:
     query_parser.add_argument("--filter", type=str, default=None, dest="source_filter", help="Filter chunks by source filename substring")
     query_parser.add_argument("--rerank", action="store_true", help="Enable two-stage contextual re-ranking")
     query_parser.add_argument("--synthesize", action="store_true", help="Generate and print full LLM context prompt")
+    query_parser.add_argument("--json", action="store_true", dest="json_output", help="Print retrieval results as machine-readable JSON")
     query_parser.add_argument("--keep-stopwords", action="store_true", help="Do not filter stopwords during query parsing")
 
     # Prompt command
@@ -961,6 +1000,7 @@ def main(argv: Optional[List[str]] = None):
             remove_stopwords=not args.keep_stopwords,
             rerank=args.rerank,
             synthesize=args.synthesize,
+            json_output=args.json_output,
             db_dir=args.db,
         )
     elif args.command == "prompt":
