@@ -32,3 +32,6 @@ Thumbs.db
 *.log
 .pytest_cache/
 .coverage
+
+# Local user PDF test files
+docs/*.pdf
