@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 from pathlib import Path
 from eval_benchmark import evaluate_corpus
+import io
+from contextlib import redirect_stdout
 from rag import (
     BM25Scorer,
     LocalTFIDFEmbedder,
@@ -397,6 +399,24 @@ class TestRagPipeline(unittest.TestCase):
         self.assertIn("hybrid_rerank", metrics)
         self.assertGreaterEqual(metrics["hybrid_rerank"]["hit_rate@3"], 0.8)
         self.assertGreater(metrics["hybrid_rerank"]["chunks"], 5)
+
+    def test_cli_json_output_and_invalid_top_k(self):
+        doc_path = os.path.join(self.test_dir, "json_sample.txt")
+        with open(doc_path, "w", encoding="utf-8") as f:
+            f.write("Hybrid RRF retrieval combines BM25 and TF-IDF ranking scores cleanly.")
+        main(["--db", self.db_dir, "ingest", doc_path])
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["--db", self.db_dir, "query", "Hybrid retrieval", "--json", "-k", "1"])
+
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["query"], "Hybrid retrieval")
+        self.assertEqual(parsed["results_count"], 1)
+        self.assertEqual(len(parsed["results"]), 1)
+
+        with self.assertRaises(ValueError):
+            main(["--db", self.db_dir, "query", "Hybrid retrieval", "-k", "0"])
 
 
 if __name__ == "__main__":
