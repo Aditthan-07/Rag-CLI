@@ -207,7 +207,7 @@ Rag-CLI/
 | **Embed** | Local TF-IDF and BM25 compute sparse-dense representations locally |
 | **Store** | Persists vectors, content hashes, and metadata locally in `./db` |
 | **Retrieve** | Triple-mode: Hybrid RRF, Okapi BM25, or Cosine TF-IDF similarity search |
-| **Export** | Outputs query results to structured JSON or Markdown reports with citations |
+| **Export** | Outputs query results via `--json` (stdout) or `--export` (.json / .md) with citations |
 
 ---
 
